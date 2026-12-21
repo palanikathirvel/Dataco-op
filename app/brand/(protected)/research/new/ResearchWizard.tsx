@@ -34,6 +34,7 @@ import {
   Wallet,
 } from "lucide-react"
 import { formatINR } from "@/lib/utils"
+import { BrandWalletClient } from "../../wallet/BrandWalletClient"
 
 type QuestionType = "SINGLE_CHOICE" | "MULTI_CHOICE" | "RATING" | "TEXT" | "NPS"
 
@@ -50,11 +51,18 @@ const STEPS = ["Audience", "Sample & Budget", "Questions", "Review"] as const
 
 const PLATFORM_FEE_PCT = 0.30
 
-export function ResearchWizard({ cohortTags }: { cohortTags: string[] }) {
+export function ResearchWizard({
+  cohortTags,
+  initialWalletBalance = 0,
+}: {
+  cohortTags: string[]
+  initialWalletBalance?: number
+}) {
   const router = useRouter()
   const [step, setStep] = useState(0)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [walletBalance, setWalletBalance] = useState(initialWalletBalance)
 
   const [form, setForm] = useState({
     title: "",
@@ -535,9 +543,14 @@ export function ResearchWizard({ cohortTags }: { cohortTags: string[] }) {
               value={`${form.questions.length} question${form.questions.length === 1 ? "" : "s"}`}
             />
             <div className="rounded-lg border-2 border-primary/30 bg-primary/5 p-4 space-y-2">
-              <div className="flex items-center gap-2 text-sm font-semibold">
-                <Wallet className="h-4 w-4" />
-                Total charge to wallet
+              <div className="flex items-center justify-between gap-2 text-sm font-semibold">
+                <span className="flex items-center gap-2">
+                  <Wallet className="h-4 w-4" />
+                  Total charge to wallet
+                </span>
+                <span className="text-xs font-medium text-muted-foreground">
+                  Wallet balance: {formatINR(walletBalance)}
+                </span>
               </div>
               <div className="text-2xl font-bold">
                 {formatINR(Math.round(totalBudget * 100))}
@@ -546,6 +559,29 @@ export function ResearchWizard({ cohortTags }: { cohortTags: string[] }) {
                 Includes 30% platform fee. Funds are held until the study completes.
               </p>
             </div>
+
+            {walletBalance < Math.round(totalBudget * 100) && (
+              <div className="rounded-lg border border-amber-300 bg-amber-50/70 p-4 space-y-3">
+                <div className="space-y-1">
+                  <p className="text-sm font-semibold text-amber-900">
+                    Top up {formatINR(Math.round(totalBudget * 100) - walletBalance)} via Razorpay to publish
+                  </p>
+                  <p className="text-xs text-amber-800">
+                    Pay securely with UPI, Cards, or NetBanking without leaving this page.
+                  </p>
+                </div>
+                <BrandWalletClient
+                  defaultAmount={Math.max(
+                    1000,
+                    Math.ceil((Math.round(totalBudget * 100) - walletBalance) / 100)
+                  )}
+                  onSuccess={(newBalance) => {
+                    setWalletBalance(newBalance)
+                    setError(null)
+                  }}
+                />
+              </div>
+            )}
           </CardContent>
         </Card>
       )}

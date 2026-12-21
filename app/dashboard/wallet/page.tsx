@@ -6,6 +6,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Badge } from "@/components/ui/badge"
 import { WalletPageClient } from "./WalletPageClient"
 import { formatINR } from "@/lib/utils"
+import { parsePayoutDestination } from "@/lib/razorpay"
 import { Wallet, TrendingUp, ArrowDownCircle, ArrowUpRight, History } from "lucide-react"
 
 export default async function WalletPage() {
@@ -15,7 +16,7 @@ export default async function WalletPage() {
   const [user, transactions, payouts] = await Promise.all([
     prisma.user.findUnique({
       where: { id: session.user.id },
-      select: { walletBalance: true, totalEarned: true, upiId: true },
+      select: { name: true, walletBalance: true, totalEarned: true, upiId: true },
     }),
     prisma.transaction.findMany({
       where: { userId: session.user.id },
@@ -25,33 +26,45 @@ export default async function WalletPage() {
     prisma.payoutRequest.findMany({
       where: { userId: session.user.id },
       orderBy: { createdAt: "desc" },
-      take: 10,
+      take: 15,
     }),
   ])
 
   if (!user) redirect("/login")
 
+  const pendingBalance = payouts
+    .filter((p) => p.status === "PENDING")
+    .reduce((sum, p) => sum + Number(p.amount), 0)
+
   // Combine transactions and payouts into unified feed
   const feed = [
     ...transactions.map((t) => ({
-      id: t.id,
-      type: "transaction" as const,
+      id: `txn_${t.id}`,
+      isCredit: t.type === "SURVEY_EARNING" || t.type === "REFUND",
       amount: Number(t.amount),
       description: t.description,
       status: (t.type as string) ?? "COMPLETED",
+      subtext: null as string | null,
       createdAt: t.createdAt,
     })),
-    ...payouts.map((p) => ({
-      id: p.id,
-      type: "payout" as const,
-      amount: Number(p.amount),
-      description: `Withdrawal to UPI ${p.upiId}`,
-      status: p.status,
-      createdAt: p.createdAt,
-    })),
+    ...payouts.map((p) => {
+      const dest = parsePayoutDestination(p.upiId)
+      const subParts: string[] = []
+      if (p.razorpayPayoutId) subParts.push(`Payout ID: ${p.razorpayPayoutId}`)
+      if (p.rejectReason) subParts.push(`Note: ${p.rejectReason}`)
+      return {
+        id: `pay_${p.id}`,
+        isCredit: false,
+        amount: Number(p.amount),
+        description: `Withdrawal to ${dest.display}`,
+        status: p.status,
+        subtext: subParts.length > 0 ? subParts.join(" • ") : null,
+        createdAt: p.createdAt,
+      }
+    }),
   ]
     .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
-    .slice(0, 20)
+    .slice(0, 25)
 
   const totalWithdrawn = payouts
     .filter((p) => p.status === "COMPLETED")
@@ -125,14 +138,16 @@ export default async function WalletPage() {
             <CardHeader className="p-4 sm:p-6 pb-3 sm:pb-4">
               <div className="flex items-center gap-2">
                 <ArrowUpRight className="h-5 w-5 text-primary" />
-                <CardTitle className="text-base sm:text-lg">Withdraw to UPI</CardTitle>
+                <CardTitle className="text-base sm:text-lg">Withdraw via RazorpayX</CardTitle>
               </div>
-              <CardDescription className="text-xs">Minimum withdrawal amount is ₹500</CardDescription>
+              <CardDescription className="text-xs">Minimum withdrawal ₹500 • Instant UPI or Bank IMPS</CardDescription>
             </CardHeader>
             <CardContent className="p-4 sm:p-6 pt-0">
               <WalletPageClient
                 balance={Number(user.walletBalance)}
+                pendingBalance={pendingBalance}
                 defaultUpiId={user.upiId ?? ""}
+                defaultName={user.name ?? ""}
               />
             </CardContent>
           </Card>
@@ -160,7 +175,7 @@ export default async function WalletPage() {
               ) : (
                 <div className="space-y-2.5">
                   {feed.map((item) => {
-                    const positive = item.type === "transaction"
+                    const positive = item.isCredit
                     return (
                       <div
                         key={item.id}
@@ -176,13 +191,20 @@ export default async function WalletPage() {
                               timeStyle: "short",
                             })}
                           </p>
+                          {item.subtext && (
+                            <p className="text-[10px] font-mono text-muted-foreground mt-0.5 truncate">
+                              {item.subtext}
+                            </p>
+                          )}
                         </div>
                         <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0 pt-1 sm:pt-0 border-t sm:border-t-0 border-border/40">
                           <Badge
                             variant={
-                              item.status === "COMPLETED" || item.status === "EARNED"
+                              item.status === "COMPLETED" ||
+                              item.status === "SURVEY_EARNING" ||
+                              item.status === "REFUND"
                                 ? "success"
-                                : item.status === "REJECTED"
+                                : item.status === "REJECTED" || item.status === "FAILED"
                                 ? "destructive"
                                 : "pending"
                             }

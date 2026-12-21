@@ -2,7 +2,11 @@ import { NextResponse } from "next/server"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth"
 import prisma from "@/lib/prisma"
-import { verifyRazorpaySignature } from "@/lib/razorpay"
+import {
+  verifyRazorpaySignature,
+  fetchRazorpayOrder,
+  fetchRazorpayPayment,
+} from "@/lib/razorpay"
 
 export const dynamic = "force-dynamic"
 
@@ -18,7 +22,6 @@ export async function POST(req: Request) {
       razorpay_order_id,
       razorpay_payment_id,
       razorpay_signature,
-      amount,
     } = body
 
     if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
@@ -28,14 +31,7 @@ export async function POST(req: Request) {
       )
     }
 
-    if (typeof amount !== "number" || amount < 100000) {
-      return NextResponse.json(
-        { error: "Invalid payment amount" },
-        { status: 400 }
-      )
-    }
-
-    // Verify HMAC-SHA256 signature
+    // 1. Verify HMAC-SHA256 signature
     const isValid = verifyRazorpaySignature({
       orderId: razorpay_order_id,
       paymentId: razorpay_payment_id,
@@ -50,7 +46,43 @@ export async function POST(req: Request) {
       )
     }
 
-    // Atomic transaction for wallet credit and audit ledger
+    // 2. Verify order and payment directly with Razorpay API (never trust client amount)
+    const [order, payment] = await Promise.all([
+      fetchRazorpayOrder(razorpay_order_id),
+      fetchRazorpayPayment(razorpay_payment_id),
+    ])
+
+    const orderBrandId = (order as any)?.notes?.brandId
+    if (orderBrandId && orderBrandId !== session.user.id) {
+      return NextResponse.json(
+        { error: "Payment order does not belong to this brand account" },
+        { status: 403 }
+      )
+    }
+
+    if (payment.order_id !== razorpay_order_id) {
+      return NextResponse.json(
+        { error: "Payment does not match the specified order" },
+        { status: 400 }
+      )
+    }
+
+    if (payment.status !== "captured" && payment.status !== "authorized") {
+      return NextResponse.json(
+        { error: `Payment status is ${payment.status}. Expected captured or authorized.` },
+        { status: 400 }
+      )
+    }
+
+    const depositAmount = Number(payment.amount || order.amount)
+    if (!Number.isFinite(depositAmount) || depositAmount < 100000) {
+      return NextResponse.json(
+        { error: "Invalid verified payment amount" },
+        { status: 400 }
+      )
+    }
+
+    // 3. Atomic transaction for wallet credit and audit ledger
     const result = await prisma.$transaction(async (tx) => {
       // Check for duplicate processing (idempotency)
       const existing = await tx.transaction.findFirst({
@@ -75,14 +107,15 @@ export async function POST(req: Request) {
         return {
           alreadyProcessed: true,
           balance: Number(currentBrand.walletBalance),
+          amount: Number(existing.amount),
+          transactionId: existing.id,
         }
       }
 
       const balanceBefore = Number(currentBrand.walletBalance)
-      const depositAmount = Number(amount)
       const balanceAfter = balanceBefore + depositAmount
 
-      // 1. Credit brand wallet balance
+      // Credit brand wallet balance
       await tx.brand.update({
         where: { id: currentBrand.id },
         data: {
@@ -90,7 +123,7 @@ export async function POST(req: Request) {
         },
       })
 
-      // 2. Record transaction in ledger
+      // Record transaction in ledger
       const transaction = await tx.transaction.create({
         data: {
           brandId: currentBrand.id,
@@ -104,19 +137,21 @@ export async function POST(req: Request) {
           metadata: {
             orderId: razorpay_order_id,
             paymentId: razorpay_payment_id,
+            paymentMethod: (payment as any).method || null,
+            paymentStatus: payment.status,
             gateway: "razorpay",
             verifiedAt: new Date().toISOString(),
           },
         },
       })
 
-      // 3. Post notification
+      // Post notification
       await tx.notification.create({
         data: {
           brandId: currentBrand.id,
           type: "SYSTEM_ANNOUNCEMENT",
           title: "Wallet Top-Up Successful",
-          message: `₹${(depositAmount / 100).toLocaleString("en-IN")} was added to your wallet. Current balance: ₹${(balanceAfter / 100).toLocaleString("en-IN")}.`,
+          message: `₹${(depositAmount / 100).toLocaleString("en-IN")} was added to your wallet via Razorpay. Current balance: ₹${(balanceAfter / 100).toLocaleString("en-IN")}.`,
           actionUrl: "/brand/wallet",
         },
       })
@@ -124,6 +159,7 @@ export async function POST(req: Request) {
       return {
         alreadyProcessed: false,
         balance: balanceAfter,
+        amount: depositAmount,
         transactionId: transaction.id,
       }
     })
@@ -131,6 +167,10 @@ export async function POST(req: Request) {
     return NextResponse.json({
       success: true,
       balance: result.balance,
+      amount: result.amount,
+      transactionId: result.transactionId,
+      paymentId: razorpay_payment_id,
+      orderId: razorpay_order_id,
       alreadyProcessed: result.alreadyProcessed,
     })
   } catch (err: any) {

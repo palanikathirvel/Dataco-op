@@ -7,26 +7,48 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Alert, AlertDescription } from "@/components/ui/alert"
-import { Loader2, ArrowRight, Zap } from "lucide-react"
+import { Loader2, Zap, Building2, ShieldCheck } from "lucide-react"
 import { formatINR } from "@/lib/utils"
+
+type WithdrawMethod = "UPI" | "BANK"
 
 export function WalletPageClient({
   balance,
+  pendingBalance = 0,
   defaultUpiId,
+  defaultName = "",
 }: {
   balance: number
+  pendingBalance?: number
   defaultUpiId: string
+  defaultName?: string
 }) {
   const router = useRouter()
+  const [method, setMethod] = useState<WithdrawMethod>("UPI")
   const [amount, setAmount] = useState("")
-  const [upiId, setUpiId] = useState(defaultUpiId)
+  const [upiId, setUpiId] = useState(
+    defaultUpiId && !defaultUpiId.startsWith("bank:") ? defaultUpiId : ""
+  )
+  const [accountNumber, setAccountNumber] = useState("")
+  const [ifsc, setIfsc] = useState("")
+  const [accountHolderName, setAccountHolderName] = useState(defaultName)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const minPaise = 50000 // ₹500
-  const maxRupees = balance / 100
+  const maxPaise = Math.max(0, balance - pendingBalance)
+  const maxRupees = maxPaise / 100
   const amountPaise = amount ? Math.round(parseFloat(amount) * 100) : 0
-  const canWithdraw = amountPaise >= minPaise && amountPaise <= balance && upiId.trim().length > 0
+
+  const destinationReady =
+    method === "UPI"
+      ? upiId.trim().length > 3 && upiId.includes("@")
+      : /^\d{9,18}$/.test(accountNumber.replace(/\s+/g, "")) &&
+        /^[A-Za-z]{4}0[A-Za-z0-9]{6}$/.test(ifsc.trim()) &&
+        accountHolderName.trim().length >= 2
+
+  const canWithdraw =
+    amountPaise >= minPaise && amountPaise <= maxPaise && destinationReady
 
   function setQuickAmount(val: number) {
     if (val <= maxRupees) {
@@ -40,23 +62,39 @@ export function WalletPageClient({
     setError(null)
     setLoading(true)
     try {
+      const payload =
+        method === "BANK"
+          ? {
+              method: "BANK",
+              amount: amountPaise,
+              accountNumber: accountNumber.replace(/\s+/g, ""),
+              ifsc: ifsc.trim().toUpperCase(),
+              accountHolderName: accountHolderName.trim(),
+            }
+          : {
+              method: "UPI",
+              amount: amountPaise,
+              upiId: upiId.trim(),
+            }
+
       const res = await fetch("/api/payouts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          amount: amountPaise,
-          upiId: upiId.trim(),
-        }),
+        body: JSON.stringify(payload),
       })
       const data = await res.json()
       if (!res.ok) {
         setError(data.error ?? "Withdrawal failed")
         return
       }
-      toast.success("Withdrawal request submitted! Processing via UPI within 24h.")
+      toast.success(
+        method === "BANK"
+          ? "Bank withdrawal request submitted via RazorpayX (IMPS)!"
+          : "UPI withdrawal request submitted via RazorpayX!"
+      )
       setAmount("")
       router.refresh()
-    } catch (err) {
+    } catch {
       setError("Withdrawal request failed. Please check your network and try again.")
     } finally {
       setLoading(false)
@@ -71,12 +109,46 @@ export function WalletPageClient({
         </Alert>
       )}
 
+      {/* Payout Method Switcher */}
+      <div className="grid grid-cols-2 gap-1.5 rounded-lg border bg-muted/40 p-1">
+        <button
+          type="button"
+          onClick={() => {
+            setMethod("UPI")
+            setError(null)
+          }}
+          className={`flex items-center justify-center gap-1.5 rounded-md py-2 text-xs font-semibold transition-all ${
+            method === "UPI"
+              ? "bg-background text-foreground shadow-sm border"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <Zap className="h-3.5 w-3.5" /> UPI (Instant)
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setMethod("BANK")
+            setError(null)
+          }}
+          className={`flex items-center justify-center gap-1.5 rounded-md py-2 text-xs font-semibold transition-all ${
+            method === "BANK"
+              ? "bg-background text-foreground shadow-sm border"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          <Building2 className="h-3.5 w-3.5" /> Bank (IMPS)
+        </button>
+      </div>
+
       {/* Amount Input with Quick Preset Chips */}
       <div className="space-y-2">
         <div className="flex justify-between items-center">
-          <Label htmlFor="amount" className="text-xs font-semibold">Withdraw Amount (₹)</Label>
+          <Label htmlFor="amount" className="text-xs font-semibold">
+            Withdraw Amount (₹)
+          </Label>
           <span className="text-[11px] text-muted-foreground">
-            Max: <strong className="text-foreground">{formatINR(balance)}</strong>
+            Withdrawable: <strong className="text-foreground">{formatINR(maxPaise)}</strong>
           </span>
         </div>
         <Input
@@ -90,8 +162,13 @@ export function WalletPageClient({
           onChange={(e) => setAmount(e.target.value)}
           className="h-11 text-sm font-semibold"
         />
+        {pendingBalance > 0 && (
+          <p className="text-[11px] text-amber-700">
+            {formatINR(pendingBalance)} reserved for pending withdrawal request(s).
+          </p>
+        )}
 
-        {/* Quick presets for mobile touch */}
+        {/* Quick presets */}
         <div className="flex flex-wrap gap-1.5 pt-1">
           {[500, 1000, 2000].map((val) => {
             if (val > maxRupees && maxRupees >= 500) return null
@@ -118,20 +195,68 @@ export function WalletPageClient({
         </div>
       </div>
 
-      {/* UPI ID input */}
-      <div className="space-y-1.5">
-        <Label htmlFor="upi" className="text-xs font-semibold">Your UPI ID (VPA)</Label>
-        <Input
-          id="upi"
-          placeholder="username@okhdfcbank / number@paytm"
-          value={upiId}
-          onChange={(e) => setUpiId(e.target.value)}
-          className="h-11 text-sm font-mono"
-        />
-        <p className="text-[11px] text-muted-foreground">
-          Funds are transferred directly to your bank account via UPI.
-        </p>
-      </div>
+      {/* Destination Inputs */}
+      {method === "UPI" ? (
+        <div className="space-y-1.5">
+          <Label htmlFor="upi" className="text-xs font-semibold">
+            Your UPI ID (VPA)
+          </Label>
+          <Input
+            id="upi"
+            placeholder="username@okhdfcbank / number@paytm"
+            value={upiId}
+            onChange={(e) => setUpiId(e.target.value)}
+            className="h-11 text-sm font-mono"
+          />
+          <p className="text-[11px] text-muted-foreground">
+            Transferred to your bank account via RazorpayX UPI payout.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          <div className="space-y-1.5">
+            <Label htmlFor="holderName" className="text-xs font-semibold">
+              Account Holder Name
+            </Label>
+            <Input
+              id="holderName"
+              placeholder="As shown on your bank account"
+              value={accountHolderName}
+              onChange={(e) => setAccountHolderName(e.target.value)}
+              className="h-10 text-sm"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="accNum" className="text-xs font-semibold">
+              Bank Account Number
+            </Label>
+            <Input
+              id="accNum"
+              inputMode="numeric"
+              placeholder="e.g. 50100234567890"
+              value={accountNumber}
+              onChange={(e) => setAccountNumber(e.target.value.replace(/[^\d\s]/g, ""))}
+              className="h-10 text-sm font-mono"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="ifsc" className="text-xs font-semibold">
+              IFSC Code
+            </Label>
+            <Input
+              id="ifsc"
+              placeholder="e.g. HDFC0001234"
+              maxLength={11}
+              value={ifsc}
+              onChange={(e) => setIfsc(e.target.value.toUpperCase())}
+              className="h-10 text-sm font-mono uppercase"
+            />
+          </div>
+          <p className="text-[11px] text-muted-foreground">
+            Transferred directly via RazorpayX IMPS payout.
+          </p>
+        </div>
+      )}
 
       {/* Submit Button */}
       <Button
@@ -143,6 +268,10 @@ export function WalletPageClient({
           <>
             <Loader2 className="h-4 w-4 animate-spin" /> Submitting Request...
           </>
+        ) : method === "BANK" ? (
+          <>
+            <Building2 className="h-4 w-4" /> Request Bank Withdrawal
+          </>
         ) : (
           <>
             <Zap className="h-4 w-4" /> Request UPI Withdrawal
@@ -150,13 +279,19 @@ export function WalletPageClient({
         )}
       </Button>
 
-      {balance < minPaise && (
+      {maxPaise < minPaise && (
         <div className="p-2.5 rounded-md bg-muted/50 border text-center">
           <p className="text-xs text-muted-foreground">
-            Minimum required balance for payout is <strong className="text-foreground">{formatINR(minPaise)}</strong>.
+            Minimum withdrawable balance required is{" "}
+            <strong className="text-foreground">{formatINR(minPaise)}</strong>.
           </p>
         </div>
       )}
+
+      <div className="pt-2 border-t flex items-center justify-center gap-1.5 text-[11px] text-muted-foreground">
+        <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+        <span>Powered by RazorpayX Payouts • Zero hidden fees</span>
+      </div>
     </form>
   )
 }

@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge"
 import { formatINR } from "@/lib/utils"
 import { Wallet as WalletIcon, TrendingUp, TrendingDown } from "lucide-react"
 import { BrandWalletClient } from "./BrandWalletClient"
+import { getRazorpayXStatus } from "@/lib/razorpay"
 
 export default async function BrandWalletPage() {
   const session = await getServerSession(authOptions)
@@ -25,6 +26,8 @@ export default async function BrandWalletPage() {
   ])
 
   if (!brand) redirect("/brand/login")
+
+  const razorpayStatus = getRazorpayXStatus()
 
   return (
     <div className="p-4 sm:p-6 md:p-8 max-w-5xl mx-auto space-y-6">
@@ -70,7 +73,7 @@ export default async function BrandWalletPage() {
               <CardDescription>Instant top-up via Razorpay (UPI, Cards, NetBanking)</CardDescription>
             </CardHeader>
             <CardContent>
-              <BrandWalletClient />
+              <BrandWalletClient mode={razorpayStatus.mode} />
             </CardContent>
           </Card>
         </div>
@@ -101,6 +104,7 @@ export default async function BrandWalletPage() {
                           </p>
                           <p className="text-xs text-muted-foreground">
                             {new Date(t.createdAt).toLocaleString()}
+                            {t.razorpayPaymentId ? ` • Payment ID: ${t.razorpayPaymentId}` : ""}
                           </p>
                         </div>
                         <span
